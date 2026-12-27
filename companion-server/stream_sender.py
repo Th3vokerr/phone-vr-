@@ -179,7 +179,9 @@ def main():
     print(f"enter on phone: http://127.0.0.1:{args.port}/stream?w={args.width}&h={args.height}&fps={args.fps}", flush=True)
 
     sender = UdpSender(args.ip, args.port)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    # stderr must NOT be a pipe nobody drains: ffmpeg warnings fill the
+    # 64KB pipe buffer (~1 min in) and deadlock encoder vs reader.
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
 
     stop = threading.Event()
     start = time.time()
