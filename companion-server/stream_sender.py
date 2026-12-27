@@ -43,18 +43,21 @@ def desktop_size():
 def build_cmd(args):
     if args.source == "desktop" and desktop_size() == (args.width, args.height):
         # display already at target size: skip scale/pad (big CPU saving)
-        vf = "setsar=1,format=yuv420p"
+        vf = f"setsar=1,fps={args.fps},format=yuv420p"
     else:
         vf = (
             f"scale={args.width}:{args.height}:force_original_aspect_ratio=decrease:"
             f"flags=fast_bilinear,pad={args.width}:{args.height}:-1:-1,"
-            f"setsar=1,format=yuv420p"
+            f"setsar=1,fps={args.fps},format=yuv420p"
         )
     if args.source == "test":
         src = ["-f", "lavfi", "-i",
                f"testsrc=size={args.width}x{args.height}:rate={args.fps}"]
     else:
-        src = ["-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
+        # always capture at display rate (60) and CFR-convert with the fps
+        # filter: a capture timer at the output rate beats against the
+        # 60Hz display refresh and judders
+        src = ["-f", "gdigrab", "-framerate", "60", "-i", "desktop"]
 
     enc = args.encoder
     br = f"{args.bitrate}M"
