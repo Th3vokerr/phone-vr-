@@ -54,7 +54,7 @@ def build_cmd(args):
         src = ["-f", "lavfi", "-i",
                f"testsrc=size={args.width}x{args.height}:rate={args.fps}"]
     else:
-        src = ["-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
+        src = ["-thread_queue_size", "2", "-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
 
     enc = args.encoder
     br = f"{args.bitrate}M"
@@ -64,7 +64,7 @@ def build_cmd(args):
             "-preset", "p1",
             "-tune", "ll",
             "-profile:v", "high",
-            "-b:v", br, "-maxrate", br, "-bufsize", "2M",
+            "-b:v", br, "-maxrate", br, "-bufsize", "500k",
             "-rc", "cbr",
             "-spatial-aq", "0", "-temporal-aq", "0",
         ]
@@ -74,7 +74,7 @@ def build_cmd(args):
             "-preset", "ultrafast",
             "-tune", "zerolatency",
             "-profile:v", "high",
-            "-b:v", br, "-maxrate", br, "-bufsize", "1M",
+            "-b:v", br, "-maxrate", br, "-bufsize", "500k",
         ]
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-stats_period", "5",
@@ -178,7 +178,7 @@ def main():
     print(f"enter on phone: http://127.0.0.1:{args.port}/stream?w={args.width}&h={args.height}&fps={args.fps}", flush=True)
 
     sender = UdpSender(args.ip, args.port)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
 
     stop = threading.Event()
     start = time.time()
