@@ -68,6 +68,10 @@ back to PC). Video-only prototype.
    `--width 1920 --height 1080`, `--encoder x264` (force CPU encode),
    `--encoder nvenc` (force NVENC). Lower bitrate = less Wi-Fi load;
    8–16 Mbps is the useful range for 1080p60 on LAN.
+   Capture auto-uses DXGI (`ddagrab`, `--capture` to override); UDP sends
+   are paced at 2x bitrate (`--pace-mbps`). Measured glass-to-glass on
+   Galaxy A15 + RTX 4050 dropped from ~0.83 s to the low hundreds of ms
+   with these fixes (`work/glue/latency_test.py`).
 
 Local loopback tests (sender → faithful receiver replica → ffmpeg):
 clean LAN = packet-perfect, max frame 149 KB; 0.2% packet loss =

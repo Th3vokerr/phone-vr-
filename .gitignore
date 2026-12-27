@@ -14,3 +14,5 @@ work/glue/*
 !work/glue/*.py
 __pycache__/
 *.pyc
+# start.ps1 logs / pidfiles
+logs/

@@ -32,30 +32,80 @@ MAGIC = b"TDS1"
 MAX_PAYLOAD = 1200  # keep under typical 1500 MTU incl. headers
 
 
+_dpi_done = False
+
+
 def desktop_size():
+    """Physical pixel size of the primary display.
+
+    Without DPI awareness GetSystemMetrics returns the *logical* size
+    (e.g. 1536x864 at 125% scaling) while gdigrab/ddagrab capture physical
+    pixels (1920x1080) - that mismatch made the sender skip the scale
+    filter and encode 1080p while claiming 864p to the phone.
+    """
+    global _dpi_done
     try:
         import ctypes
+        if not _dpi_done:
+            _dpi_done = True
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+            except Exception:
+                pass
         u = ctypes.windll.user32
         return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
     except Exception:
         return None
 
 
+_have_ddagrab = None
+
+
+def have_ddagrab():
+    """True if this ffmpeg build has the ddagrab (DXGI Desktop Duplication)
+    source filter. DXGI grabs only *new* frames at display rate; gdigrab
+    (BitBlt) delivered only ~24 unique fps here."""
+    global _have_ddagrab
+    if _have_ddagrab is None:
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"],
+                                 capture_output=True, text=True, timeout=10).stdout
+            _have_ddagrab = "ddagrab" in out
+        except Exception:
+            _have_ddagrab = False
+    return _have_ddagrab
+
+
 def build_cmd(args):
-    if args.source == "desktop" and desktop_size() == (args.width, args.height):
+    native = desktop_size() if args.source == "desktop" else None
+    same_size = native == (args.width, args.height)
+    use_dda = (args.source == "desktop" and args.capture in ("auto", "ddagrab")
+               and have_ddagrab())
+    if use_dda:
+        # ddagrab yields D3D11 hardware frames: download to BGRA, optionally
+        # scale, convert to yuv420p for NVENC. dup_frames=0: emit only real
+        # new frames (no duplicated filler at a fixed rate).
+        vf = "hwdownload,format=bgra"
+        if not same_size:
+            vf += (f",scale={args.width}:{args.height}:force_original_aspect_ratio=decrease:"
+                   f"flags=fast_bilinear,pad={args.width}:{args.height}:-1:-1")
+        vf += ",setsar=1,format=yuv420p"
+        # poll DXGI at the requested rate; only changed frames come out
+        src = ["-f", "lavfi", "-i",
+               f"ddagrab=framerate={args.fps}:dup_frames=0:draw_mouse=0"]
+    elif same_size:
         # display already at target size: skip scale/pad (big CPU saving)
         vf = "setsar=1,format=yuv420p"
+        src = ["-thread_queue_size", "512", "-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
     else:
-        vf = (
-            f"scale={args.width}:{args.height}:force_original_aspect_ratio=decrease:"
-            f"flags=fast_bilinear,pad={args.width}:{args.height}:-1:-1,"
-            f"setsar=1,format=yuv420p"
-        )
+        vf = (f"scale={args.width}:{args.height}:force_original_aspect_ratio=decrease:"
+              f"flags=fast_bilinear,pad={args.width}:{args.height}:-1:-1,"
+              f"setsar=1,format=yuv420p")
+        src = ["-thread_queue_size", "512", "-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
     if args.source == "test":
         src = ["-f", "lavfi", "-i",
                f"testsrc=size={args.width}x{args.height}:rate={args.fps}"]
-    else:
-        src = ["-thread_queue_size", "2", "-f", "gdigrab", "-framerate", str(args.fps), "-i", "desktop"]
+        vf = "setsar=1,format=yuv420p"
 
     enc = args.encoder
     br = f"{args.bitrate}M"
@@ -99,7 +149,7 @@ def build_cmd(args):
 
 
 class UdpSender:
-    def __init__(self, ip, port):
+    def __init__(self, ip, port, pace_mbps=0.0):
         self.addr = (ip, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -109,8 +159,33 @@ class UdpSender:
         self.seq = 0
         self.packets = 0
         self.bytes_sent = 0
+        # Deadline pacing. Blasting a whole AU (25-125 packets) into the
+        # Wi-Fi AP at line rate caused burst loss/reorder at the phone, and
+        # the receiver drops any AU with a sequence gap. Pacing at ~2x the
+        # encode bitrate spreads each AU over half its frame interval.
+        # NOTE: per-packet time.sleep() is unusable on Windows (~15ms timer
+        # quantum oversleeps and collapses the rate), so wait by spinning
+        # to a monotonic deadline (sleeping only when >2ms out).
+        self.pace_Bps = pace_mbps * 1e6 / 8.0 if pace_mbps > 0 else 0.0
+        self.next_tx = None
+
+    def _pace(self, nbytes):
+        if not self.pace_Bps:
+            return
+        now = time.monotonic()
+        if self.next_tx is None or now - self.next_tx > 0.1:
+            self.next_tx = now        # reset pacing debt after any stall
+        while True:
+            remaining = self.next_tx - time.monotonic()
+            if remaining <= 0:
+                break
+            if remaining > 0.002:
+                time.sleep(remaining - 0.001)
+            # else spin the last <=2ms (sleep granularity is too coarse)
+        self.next_tx += nbytes / self.pace_Bps
 
     def send_packet(self, flags, payload):
+        self._pace(len(payload) + 8)
         hdr = struct.pack(">4sHBB", MAGIC, self.seq, flags, 0)
         self.seq = (self.seq + 1) & 0xFFFF
         self.sock.sendto(hdr + payload, self.addr)
@@ -136,25 +211,35 @@ class UdpSender:
 
 
 def find_start_codes(data):
-    """Yield (pos_of_start_code, sc_len) for Annex-B start codes."""
+    """List of (pos_of_start_code, sc_len) for Annex-B start codes.
+
+    Uses bytes.find (C memmem) instead of a Python byte loop: the old
+    version rescanned the whole buffer per NAL in pure Python and capped
+    the sender at ~15-20 fps with ~1s of pipe backlog latency.
+    """
+    res = []
     i = 0
     n = len(data)
-    res = []
     while i < n - 2:
-        if data[i] == 0 and data[i + 1] == 0:
-            if i + 2 < n and data[i + 2] == 1:
-                res.append((i, 3))
-                i += 3
-                continue
-            if i + 3 < n and data[i + 2] == 0 and data[i + 3] == 1:
-                res.append((i, 4))
-                i += 4
-                continue
-        i += 1
+        j3 = data.find(b"\x00\x00\x01", i)
+        j4 = data.find(b"\x00\x00\x00\x01", i)
+        if j4 != -1 and (j3 == -1 or j4 <= j3):
+            res.append((j4, 4))
+            i = j4 + 4
+        elif j3 != -1:
+            res.append((j3, 3))
+            i = j3 + 3
+        else:
+            break
     return res
 
 
 def main():
+    try:  # 1ms timer resolution so sub-ms sleeps behave (best effort)
+        import ctypes
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="Tidox PC screen streamer")
     ap.add_argument("--ip", required=True, help="phone LAN IP, e.g. 192.168.1.50")
     ap.add_argument("--port", type=int, default=5000)
@@ -165,7 +250,11 @@ def main():
     ap.add_argument("--bitrate", type=int, default=12, help="video bitrate Mbps")
     ap.add_argument("--encoder", choices=["auto", "nvenc", "x264"], default="auto")
     ap.add_argument("--source", choices=["desktop", "test"], default="desktop")
+    ap.add_argument("--capture", choices=["auto", "ddagrab", "gdigrab"], default="auto",
+                    help="desktop capture backend (auto = ddagrab if ffmpeg has it)")
     ap.add_argument("--seconds", type=int, default=0, help="0 = run until Ctrl+C")
+    ap.add_argument("--pace-mbps", type=float, default=0.0,
+                    help="UDP pacing rate; 0 = auto (2x bitrate), negative = off")
     args = ap.parse_args()
 
     if args.width is None or args.height is None:
@@ -178,7 +267,8 @@ def main():
     print(f"sending {args.width}x{args.height}@{args.fps} to {args.ip}:{args.port} (Ctrl+C to stop)", flush=True)
     print(f"enter on phone: http://127.0.0.1:{args.port}/stream?w={args.width}&h={args.height}&fps={args.fps}", flush=True)
 
-    sender = UdpSender(args.ip, args.port)
+    pace = args.pace_mbps if args.pace_mbps != 0 else args.bitrate * 2.0
+    sender = UdpSender(args.ip, args.port, pace_mbps=pace)
     # stderr must NOT be a pipe nobody drains: ffmpeg warnings fill the
     # 64KB pipe buffer (~1 min in) and deadlock encoder vs reader.
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
