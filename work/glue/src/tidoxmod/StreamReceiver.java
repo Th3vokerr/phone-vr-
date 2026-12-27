@@ -377,9 +377,17 @@ public final class StreamReceiver implements Runnable {
             }
             MediaFormat fmt = MediaFormat.createVideoFormat("video/avc", width, height);
             fmt.setInteger("frame-rate", fps);
-            // NOTE: vendor-strict parsers (MTK C2) reject unknown keys with
-            // an empty-message IllegalArgumentException at configure time,
-            // so keep the format minimal: no low-latency/priority keys.
+            // Low-latency decoder mode (documented key): reduces codec
+            // internal buffering. Earlier empty-message configure failures
+            // were traced to surface ownership, not format keys.
+            try {
+                fmt.setInteger("low-latency", 1);
+            } catch (Throwable ignored) {
+            }
+            try {
+                fmt.setInteger("max-input-size", 4194304);
+            } catch (Throwable ignored) {
+            }
             sps = normalizeAnnexB(sps);
             pps = normalizeAnnexB(pps);
             if (sps != null) {

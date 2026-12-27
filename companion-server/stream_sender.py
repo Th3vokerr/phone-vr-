@@ -20,6 +20,7 @@ Protocol (must match tidoxmod.StreamReceiver):
 """
 
 import argparse
+import os
 import socket
 import struct
 import subprocess
@@ -230,7 +231,7 @@ def main():
         while True:
             if args.seconds and time.time() - start > args.seconds:
                 break
-            chunk = proc.stdout.read1(65536)
+            chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk:
                 break
             buf += chunk
