@@ -92,7 +92,7 @@ def build_cmd(args):
         vf += ",setsar=1,format=yuv420p"
         # poll DXGI at the requested rate; only changed frames come out
         src = ["-f", "lavfi", "-i",
-               f"ddagrab=framerate={args.fps}:dup_frames=0:draw_mouse=0"]
+               f"ddagrab=framerate={args.fps}:dup_frames=0"]
     elif same_size:
         # display already at target size: skip scale/pad (big CPU saving)
         vf = "setsar=1,format=yuv420p"
