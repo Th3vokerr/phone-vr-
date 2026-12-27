@@ -1,0 +1,16 @@
+# Signing key must never be committed (repo is public)
+tidox-mod.keystore
+# Binaries / proprietary app bundles
+*.apk
+*.xapk
+*.idsig
+# Build/test workdir (huge: jadx/apktool trees, logs, captures)
+work/*
+!work/*.py
+!work/glue/
+work/glue/*
+!work/glue/src/
+!work/glue/src/**
+!work/glue/*.py
+__pycache__/
+*.pyc
