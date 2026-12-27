@@ -233,17 +233,18 @@ public final class StreamReceiver implements Runnable {
             au.key = curKey;
             cur.reset();
             curKey = false;
-            if (queue.size() >= 4) {
-                // lagging: drop queued non-keyframes, keep only latest keyframe
-                Au keep = null;
-                Au q;
-                while ((q = queue.poll()) != null) {
-                    if (q.key) keep = q;
-                }
-                if (keep != null) queue.offer(keep);
-                if (!au.key) {
+            if (au.key) {
+                // new GOP supersedes everything queued: feed it next
+                queue.clear();
+            } else {
+                // lagging: drop OLDEST queued frames, keep the newest
+                // (incoming). The old logic flushed the queue but then
+                // dropped the incoming AU, so the decoder kept chewing
+                // stale frames while fresh ones were discarded - that
+                // added up to seconds of lag under any frame-rate excess.
+                while (queue.size() >= 2) {
+                    if (queue.poll() == null) break;
                     statDrop++;
-                    return;
                 }
             }
             queue.offer(au);

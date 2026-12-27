@@ -91,8 +91,9 @@ def build_cmd(args):
                    f"flags=fast_bilinear,pad={args.width}:{args.height}:-1:-1")
         vf += ",setsar=1,format=yuv420p"
         # poll DXGI at the requested rate; only changed frames come out
+        cap_fps = args.capture_fps or args.fps
         src = ["-f", "lavfi", "-i",
-               f"ddagrab=framerate={args.fps}:dup_frames=0"]
+               f"ddagrab=framerate={cap_fps}:dup_frames=0"]
     elif same_size:
         # display already at target size: skip scale/pad (big CPU saving)
         vf = "setsar=1,format=yuv420p"
@@ -115,7 +116,7 @@ def build_cmd(args):
             "-preset", "p1",
             "-tune", "ll",
             "-profile:v", "high",
-            "-b:v", br, "-maxrate", br, "-bufsize", "500k",
+            "-b:v", br, "-maxrate", br, "-bufsize", f"{args.bufsize_kbit}k",
             "-rc", "cbr",
             "-spatial-aq", "0", "-temporal-aq", "0",
         ]
@@ -125,7 +126,7 @@ def build_cmd(args):
             "-preset", "ultrafast",
             "-tune", "zerolatency",
             "-profile:v", "high",
-            "-b:v", br, "-maxrate", br, "-bufsize", "500k",
+            "-b:v", br, "-maxrate", br, "-bufsize", f"{args.bufsize_kbit}k",
         ]
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-stats_period", "5",
@@ -255,6 +256,10 @@ def main():
     ap.add_argument("--seconds", type=int, default=0, help="0 = run until Ctrl+C")
     ap.add_argument("--pace-mbps", type=float, default=0.0,
                     help="UDP pacing rate; 0 = auto (2x bitrate), negative = off")
+    ap.add_argument("--bufsize-kbit", type=int, default=250,
+                    help="encoder VBV bufsize kbit (250k @12Mbps ~21ms; measured best latency/jitter trade-off)")
+    ap.add_argument("--capture-fps", type=int, default=0,
+                    help="ddagrab poll rate; 0 = --fps")
     args = ap.parse_args()
 
     if args.width is None or args.height is None:

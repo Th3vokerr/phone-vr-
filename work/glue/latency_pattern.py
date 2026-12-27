@@ -21,13 +21,14 @@ def screen_size():
 
 
 def layout(W, H):
-    # Phone player crops/stretches the video (full-bleed), so keep the whole
-    # pattern inside the central visible region (x 24%..76% of the frame).
-    border = (0.24 * W, 0.08 * H, 0.76 * W, 0.92 * H)
-    bw, bh = 0.027 * W, 0.20 * H
+    # Phone player center-crops/zooms the video, so keep the whole pattern
+    # inside the central visible region (x 32%..68% of the frame).
+    border = (0.32 * W, 0.08 * H, 0.68 * W, 0.92 * H)
     cols, rows = 12, 2
+    bw = 0.30 * W / ((cols - 1) * 1.45 + 1)
+    bh = 0.16 * H
     pitch = bw * 1.45
-    total_w = (cols - 1) * pitch + bw          # must stay inside the border (0.52*W)
+    total_w = (cols - 1) * pitch + bw          # must stay inside the border (0.36*W)
     x0 = (W - total_w) / 2 + bw / 2
     centers = []
     for r in range(rows):
